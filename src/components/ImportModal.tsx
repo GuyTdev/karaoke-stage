@@ -1,10 +1,23 @@
-import { type ChangeEvent, useEffect, useMemo, useState } from 'react';
-import { FileUp, Loader2, PlusCircle, RotateCcw, Trash2, Youtube, X } from 'lucide-react';
+import { type ChangeEvent, type FormEvent, useEffect, useMemo, useState } from 'react';
+import {
+  Check,
+  ExternalLink,
+  FileUp,
+  Loader2,
+  Plus,
+  PlusCircle,
+  RotateCcw,
+  Search,
+  Trash2,
+  Youtube,
+  X,
+} from 'lucide-react';
 import type { Language, Song } from '../types';
 import { getCopy } from '../i18n';
 import { parseSongLines } from '../utils/songParser';
 import { enrichSongsArtwork } from '../utils/artworkLookup';
 import { extractYouTubeVideoId, fetchYouTubeSongMetadata } from '../utils/youtube';
+import { searchKaraokeCoIl } from '../utils/karaokeSearch';
 
 interface ImportModalProps {
   isOpen: boolean;
@@ -16,7 +29,7 @@ interface ImportModalProps {
   onResetCustom: () => void;
 }
 
-type ImportTab = 'youtube' | 'text';
+type ImportTab = 'karaoke' | 'youtube' | 'text';
 
 export function ImportModal({
   isOpen,
@@ -27,13 +40,25 @@ export function ImportModal({
   onImport,
   onResetCustom,
 }: ImportModalProps) {
-  const [tab, setTab] = useState<ImportTab>('youtube');
+  const [tab, setTab] = useState<ImportTab>('karaoke');
+
+  // karaoke.co.il search state
+  const [karaokeQuery, setKaraokeQuery] = useState('');
+  const [karaokeResults, setKaraokeResults] = useState<Song[]>([]);
+  const [karaokeLoading, setKaraokeLoading] = useState(false);
+  const [karaokeError, setKaraokeError] = useState(false);
+  const [hasSearchedKaraoke, setHasSearchedKaraoke] = useState(false);
+  const [addingId, setAddingId] = useState<string | null>(null);
+
+  // YouTube import state
   const [ytInput, setYtInput] = useState('');
   const [ytSongs, setYtSongs] = useState<Song[]>([]);
   const [ytLoading, setYtLoading] = useState(false);
 
+  // Text list import state
   const [text, setText] = useState('');
   const [isImporting, setIsImporting] = useState(false);
+
   const t = getCopy(lang);
 
   useEffect(() => {
@@ -106,6 +131,36 @@ export function ImportModal({
 
   if (!isOpen) return null;
 
+  const handleKaraokeSearch = async (e: FormEvent) => {
+    e.preventDefault();
+    const q = karaokeQuery.trim();
+    if (!q || karaokeLoading) return;
+
+    setKaraokeLoading(true);
+    setKaraokeError(false);
+    setHasSearchedKaraoke(true);
+    try {
+      const results = await searchKaraokeCoIl(q);
+      setKaraokeResults(results);
+    } catch {
+      setKaraokeResults([]);
+      setKaraokeError(true);
+    } finally {
+      setKaraokeLoading(false);
+    }
+  };
+
+  const handleAddKaraokeSong = async (song: Song) => {
+    if (existingIds.has(song.id) || addingId) return;
+    setAddingId(song.id);
+    try {
+      const enriched = await enrichSongsArtwork([song]);
+      onImport(enriched);
+    } finally {
+      setAddingId(null);
+    }
+  };
+
   const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -155,6 +210,17 @@ export function ImportModal({
     }
   };
 
+  const modalSubtitle =
+    tab === 'karaoke'
+      ? t.karaokeSearchDesc
+      : tab === 'youtube'
+        ? t.youtubeLinkDesc
+        : t.importModalDesc;
+
+  const directKaraokeUrl = karaokeQuery.trim()
+    ? `https://www.karaoke.co.il/searchresults.php?Sstr=${encodeURIComponent(karaokeQuery.trim())}`
+    : 'https://www.karaoke.co.il/';
+
   return (
     <div
       className="modal-overlay"
@@ -167,9 +233,7 @@ export function ImportModal({
         <div className="modal-header">
           <div>
             <h2 className="modal-title">{t.importModalTitle}</h2>
-            <p className="modal-subtitle">
-              {tab === 'youtube' ? t.youtubeLinkDesc : t.importModalDesc}
-            </p>
+            <p className="modal-subtitle">{modalSubtitle}</p>
           </div>
           <button
             type="button"
@@ -182,6 +246,16 @@ export function ImportModal({
         </div>
 
         <div className="import-tabs" role="tablist">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'karaoke'}
+            className={`import-tab ${tab === 'karaoke' ? 'is-active' : ''}`}
+            onClick={() => setTab('karaoke')}
+          >
+            <Search size={16} />
+            <span>{t.importTabKaraoke}</span>
+          </button>
           <button
             type="button"
             role="tab"
@@ -204,7 +278,134 @@ export function ImportModal({
           </button>
         </div>
 
-        {tab === 'youtube' ? (
+        {tab === 'karaoke' && (
+          <>
+            <form className="karaoke-search-form" onSubmit={handleKaraokeSearch}>
+              <div className="karaoke-search-input-wrap">
+                <Search size={17} className="search-icon" />
+                <input
+                  type="text"
+                  className="search-input"
+                  value={karaokeQuery}
+                  onChange={(e) => setKaraokeQuery(e.target.value)}
+                  placeholder={t.karaokeSearchPlaceholder}
+                  autoFocus
+                />
+              </div>
+              <button
+                type="submit"
+                className="pill-btn pill-btn-accent"
+                disabled={!karaokeQuery.trim() || karaokeLoading}
+              >
+                {karaokeLoading ? (
+                  <Loader2 size={15} className="spin-icon" />
+                ) : (
+                  <Search size={15} />
+                )}
+                <span>{t.karaokeSearchBtn}</span>
+              </button>
+            </form>
+
+            {karaokeLoading && (
+              <div className="yt-status-row">
+                <Loader2 size={16} className="spin-icon" />
+                <span>{t.karaokeSearching}</span>
+              </div>
+            )}
+
+            {!karaokeLoading && karaokeError && (
+              <div className="karaoke-feedback">
+                <p className="modal-subtitle">{t.karaokeSearchError}</p>
+                <a
+                  href={directKaraokeUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="pill-btn"
+                >
+                  <ExternalLink size={14} />
+                  <span>{t.karaokeOpenSite}</span>
+                </a>
+              </div>
+            )}
+
+            {!karaokeLoading && !karaokeError && hasSearchedKaraoke && karaokeResults.length === 0 && (
+              <p className="modal-subtitle">{t.karaokeNoResults}</p>
+            )}
+
+            {!karaokeLoading && karaokeResults.length > 0 && (
+              <div className="yt-preview-list">
+                <p className="modal-subtitle">{t.karaokeResultsCount(karaokeResults.length)}</p>
+                {karaokeResults.map((song) => {
+                  const alreadyInCatalog = existingIds.has(song.id);
+                  const isAddingThis = addingId === song.id;
+                  return (
+                    <div key={song.id} className="karaoke-result-item">
+                      <img
+                        src={song.imageUrl}
+                        alt={song.title}
+                        className="karaoke-result-thumb"
+                        loading="lazy"
+                      />
+                      <div className="karaoke-result-info">
+                        <p className="queue-song-title" title={song.title}>
+                          {song.title}
+                        </p>
+                        <p className="queue-song-artist" title={song.artist}>
+                          {song.artist}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        className={`pill-btn ${alreadyInCatalog ? '' : 'pill-btn-accent'}`}
+                        disabled={alreadyInCatalog || Boolean(addingId)}
+                        onClick={() => handleAddKaraokeSong(song)}
+                      >
+                        {isAddingThis ? (
+                          <Loader2 size={14} className="spin-icon" />
+                        ) : alreadyInCatalog ? (
+                          <Check size={14} />
+                        ) : (
+                          <Plus size={14} />
+                        )}
+                        <span>{alreadyInCatalog ? t.karaokeAdded : t.karaokeAddOne}</span>
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            <div className="player-footer">
+              <div className="header-actions">
+                {hasCustomSongs && (
+                  <button
+                    type="button"
+                    className="pill-btn"
+                    onClick={() => {
+                      onResetCustom();
+                      onClose();
+                    }}
+                  >
+                    <RotateCcw size={15} />
+                    <span>{t.resetCustom}</span>
+                  </button>
+                )}
+              </div>
+
+              <a
+                href={directKaraokeUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="pill-btn"
+              >
+                <ExternalLink size={14} />
+                <span>{t.karaokeOpenSite}</span>
+              </a>
+            </div>
+          </>
+        )}
+
+        {tab === 'youtube' && (
           <>
             <textarea
               className="import-textarea import-textarea-sm"
@@ -295,7 +496,9 @@ export function ImportModal({
               </button>
             </div>
           </>
-        ) : (
+        )}
+
+        {tab === 'text' && (
           <>
             <textarea
               className="import-textarea"

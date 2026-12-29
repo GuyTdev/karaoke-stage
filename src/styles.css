@@ -1092,6 +1092,56 @@ button {
   border-color: var(--accent-cyan);
 }
 
+.karaoke-search-form {
+  display: flex;
+  align-items: stretch;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.karaoke-search-input-wrap {
+  position: relative;
+  flex: 1;
+  min-width: 220px;
+  display: flex;
+  align-items: center;
+}
+
+.karaoke-search-input-wrap .search-input {
+  padding-inline-end: 16px;
+}
+
+.karaoke-result-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 9px 11px;
+  border-radius: var(--radius-md);
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid var(--border);
+}
+
+.karaoke-result-thumb {
+  width: 64px;
+  height: 44px;
+  border-radius: 8px;
+  object-fit: cover;
+  flex-shrink: 0;
+  background: #140f24;
+}
+
+.karaoke-result-info {
+  flex: 1;
+  min-width: 0;
+}
+
+.karaoke-feedback {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+}
+
 /* Empty Search */
 .empty-state {
   padding: 48px 20px;
