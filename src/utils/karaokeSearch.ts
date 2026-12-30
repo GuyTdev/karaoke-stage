@@ -1,7 +1,14 @@
 import type { Song } from '../types';
 
-const RESULT_IMG_RE =
-  /!\[Image\s+\d+:\s*פלייבק וקליפ קריוקי של\s+(.+?)\]\((https:\/\/www\.karaoke\.co\.il\/prdPics\/([0-9A-Za-z]+)_[^\s)]+)\)/g;
+export interface KaraokeSearchResult extends Song {
+  pageUrl?: string;
+}
+
+const RESULT_ENTRY_RE =
+  /!\[Image\s+\d+:\s*פלייבק וקליפ קריוקי של\s+(.+?)\]\((https:\/\/www\.karaoke\.co\.il\/prdPics\/([0-9A-Za-z]+)_[^\s)]+)\)(?:\[\]\((https:\/\/www\.karaoke\.co\.il\/[^\s")]+))?/g;
+
+const SONG_PAGE_ID_RE =
+  /(?:videoplayerframe|downloadframe|iboxinfo)\.php\?id=([0-9A-Za-z]+)/i;
 
 function splitTitleArtist(raw: string): { title: string; artist: string } {
   const cleaned = raw.trim();
@@ -16,10 +23,10 @@ function splitTitleArtist(raw: string): { title: string; artist: string } {
 }
 
 /**
- * Searches karaoke.co.il by song title and/or artist name via CORS-enabled reader proxy
- * and extracts song ID, title, artist, video URL, and thumbnail URL.
+ * Searches the karaoke catalog by song title and/or artist name via CORS-enabled
+ * reader proxy and extracts song ID, title, artist, video URL, thumbnail URL, and page URL.
  */
-export async function searchKaraokeCoIl(query: string): Promise<Song[]> {
+export async function searchKaraokeCoIl(query: string): Promise<KaraokeSearchResult[]> {
   const trimmed = query.trim();
   if (!trimmed) return [];
 
@@ -35,26 +42,55 @@ export async function searchKaraokeCoIl(query: string): Promise<Song[]> {
       throw new Error(`Search failed with HTTP ${res.status}`);
     }
     const markdown = await res.text();
-    const songs: Song[] = [];
+    const songs: KaraokeSearchResult[] = [];
     const seenIds = new Set<string>();
 
-    for (const match of markdown.matchAll(RESULT_IMG_RE)) {
-      const [, titleArtistRaw, imageUrl, id] = match;
-      if (!id || seenIds.has(id)) continue;
-      seenIds.add(id);
+    for (const match of markdown.matchAll(RESULT_ENTRY_RE)) {
+      const [, titleArtistRaw, imageUrl, imgId, pageUrl] = match;
+      if (!imgId || seenIds.has(imgId)) continue;
+      seenIds.add(imgId);
 
       const { title, artist } = splitTitleArtist(titleArtistRaw);
       songs.push({
-        id,
+        id: imgId,
         title,
         artist,
-        videoUrl: `https://app.karaokevideo.co.il/download/?id=${id}`,
+        videoUrl: `https://app.karaokevideo.co.il/download/?id=${imgId}`,
         imageUrl,
         fallbackImageUrl: imageUrl,
+        pageUrl,
       });
     }
 
     return songs;
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
+/**
+ * Resolves the real playback/download song ID from a song's detail page.
+ * Search result thumbnails can carry a category/album image ID (e.g. `2038_cat_pic.jpg`)
+ * that differs from the actual video ID (e.g. `12106`).
+ */
+export async function resolveKaraokeSongId(
+  pageUrl?: string,
+  fallbackId?: string,
+): Promise<string> {
+  if (!pageUrl) return fallbackId ?? '';
+
+  const proxyUrl = `https://r.jina.ai/${pageUrl}`;
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), 10000);
+
+  try {
+    const res = await fetch(proxyUrl, { signal: controller.signal });
+    if (!res.ok) return fallbackId ?? '';
+    const markdown = await res.text();
+    const match = markdown.match(SONG_PAGE_ID_RE);
+    return match?.[1] || fallbackId || '';
+  } catch {
+    return fallbackId ?? '';
   } finally {
     window.clearTimeout(timer);
   }

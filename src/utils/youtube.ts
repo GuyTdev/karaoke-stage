@@ -41,7 +41,7 @@ export function extractYouTubeVideoId(rawUrl: string): string | null {
 }
 
 export function getYouTubeEmbedUrl(videoId: string): string {
-  return `https://www.youtube.com/embed/${videoId}?autoplay=1&rel=0`;
+  return `https://www.youtube.com/embed/${videoId}?autoplay=1&rel=0&fs=1&playsinline=1`;
 }
 
 function cleanNoiseTokens(text: string): string {
@@ -129,4 +129,56 @@ export async function fetchYouTubeSongMetadata(rawUrl: string): Promise<Song | n
     videoUrl: canonicalUrl,
     imageUrl: defaultThumb,
   };
+}
+
+const YT_SEARCH_RESULT_RE =
+  /### \[([^\]]+)\]\((https:\/\/www\.youtube\.com\/watch\?v=([a-zA-Z0-9_-]{11})[^\s")]*)/g;
+
+/**
+ * Searches YouTube by query via CORS-enabled reader proxy and returns matching songs.
+ */
+export async function searchYouTubeSongs(query: string): Promise<Song[]> {
+  const trimmed = query.trim();
+  if (!trimmed) return [];
+
+  const targetUrl = `https://www.youtube.com/results?search_query=${encodeURIComponent(trimmed)}`;
+  const proxyUrl = `https://r.jina.ai/${targetUrl}`;
+
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), 12000);
+
+  try {
+    const res = await fetch(proxyUrl, { signal: controller.signal });
+    if (!res.ok) {
+      throw new Error(`YouTube search failed with HTTP ${res.status}`);
+    }
+    const markdown = await res.text();
+    const songs: Song[] = [];
+    const seenIds = new Set<string>();
+
+    for (const match of markdown.matchAll(YT_SEARCH_RESULT_RE)) {
+      const [, rawTitle, , videoId] = match;
+      if (!videoId || seenIds.has(videoId)) continue;
+      seenIds.add(videoId);
+
+      const { title, artist } = splitYouTubeTitle(rawTitle);
+      const canonicalUrl = `https://www.youtube.com/watch?v=${videoId}`;
+      const thumbUrl = `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`;
+
+      songs.push({
+        id: `yt_${videoId}`,
+        title,
+        artist,
+        videoUrl: canonicalUrl,
+        imageUrl: thumbUrl,
+        fallbackImageUrl: thumbUrl,
+      });
+
+      if (songs.length >= 15) break;
+    }
+
+    return songs;
+  } finally {
+    window.clearTimeout(timer);
+  }
 }

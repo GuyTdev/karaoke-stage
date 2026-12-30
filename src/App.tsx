@@ -30,6 +30,7 @@ interface BeforeInstallPromptEvent extends Event {
 export default function App() {
   const [lang, setLang] = useLocalStorage<Language>('karaoke.lang', 'he');
   const [customSongs, setCustomSongs] = useLocalStorage<Song[]>('karaoke.customSongs', []);
+  const [hiddenSongIds, setHiddenSongIds] = useLocalStorage<string[]>('karaoke.hiddenSongIds', []);
   const [queueIds, setQueueIds] = useLocalStorage<string[]>('karaoke.queueIds', []);
   const [statsById, setStatsById] = useLocalStorage<Record<string, SongStats>>(
     'karaoke.statsById',
@@ -65,7 +66,21 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [toast]);
 
-  const allSongs = useMemo(() => [...customSongs, ...INITIAL_SONGS], [customSongs]);
+  // Remove the previously added broken test entry ("תני לי" with wrong id 2038)
+  useEffect(() => {
+    setCustomSongs((prev) =>
+      prev.some((s) => s.id === '2038') ? prev.filter((s) => s.id !== '2038') : prev,
+    );
+    setQueueIds((prev) =>
+      prev.includes('2038') ? prev.filter((id) => id !== '2038') : prev,
+    );
+  }, [setCustomSongs, setQueueIds]);
+
+  const hiddenIdSet = useMemo(() => new Set(hiddenSongIds), [hiddenSongIds]);
+  const allSongs = useMemo(
+    () => [...customSongs, ...INITIAL_SONGS].filter((s) => !hiddenIdSet.has(s.id)),
+    [customSongs, hiddenIdSet],
+  );
 
   const songById = useMemo(() => {
     const map = new Map<string, Song>();
@@ -173,8 +188,22 @@ export default function App() {
   };
 
   const handleImportSongs = (newSongs: Song[]) => {
+    const newIds = new Set(newSongs.map((s) => s.id));
+    setHiddenSongIds((prev) => prev.filter((id) => !newIds.has(id)));
     setCustomSongs((prev) => [...newSongs, ...prev]);
     setToast(t.toastImported(newSongs.length));
+  };
+
+  const handleRemoveSong = (song: Song) => {
+    const isCustom = customSongs.some((s) => s.id === song.id);
+    if (isCustom) {
+      setCustomSongs((prev) => prev.filter((s) => s.id !== song.id));
+    } else {
+      setHiddenSongIds((prev) => (prev.includes(song.id) ? prev : [...prev, song.id]));
+    }
+    setQueueIds((prev) => prev.filter((id) => id !== song.id));
+    if (activeSong?.id === song.id) setActiveSong(null);
+    setToast(t.toastRemovedSong(song.title));
   };
 
   const handleInstallApp = async () => {
@@ -292,6 +321,7 @@ export default function App() {
                     onPlay={handlePlaySong}
                     onToggleLove={handleToggleLove}
                     onAddToQueue={handleToggleQueue}
+                    onRemove={handleRemoveSong}
                   />
                 ))}
               </div>
@@ -323,6 +353,7 @@ export default function App() {
                 onPlay={handlePlaySong}
                 onToggleLove={handleToggleLove}
                 onAddToQueue={handleToggleQueue}
+                onRemove={handleRemoveSong}
               />
             ))}
           </div>
@@ -409,10 +440,13 @@ export default function App() {
         isOpen={isImportOpen}
         lang={lang}
         existingIds={existingIds}
-        hasCustomSongs={customSongs.length > 0}
+        hasCustomSongs={customSongs.length > 0 || hiddenSongIds.length > 0}
         onClose={() => setIsImportOpen(false)}
         onImport={handleImportSongs}
-        onResetCustom={() => setCustomSongs([])}
+        onResetCustom={() => {
+          setCustomSongs([]);
+          setHiddenSongIds([]);
+        }}
       />
 
       {toast && (

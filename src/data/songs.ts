@@ -1,4 +1,4 @@
-﻿import type { Song } from '../types';
+import type { Song } from '../types';
 import { parseSongLines } from '../utils/songParser';
 import { HD_ARTWORK_BY_ID } from './hdArtwork';
 
@@ -162,11 +162,30 @@ Sing פסטיגל - סינג פסטיגל - 2023 - https://app.karaokevideo.co.i
 לומדת ללכת - נסרין - https://app.karaokevideo.co.il/download/previewaudio?id=59041 | תמונה: https://is1-ssl.mzstatic.com/image/thumb/Music122/v4/3c/f7/85/3cf78584-f489-7a1f-788f-b12f2904ae18/3614977940497.png/600x600bb.jpg
 `
 
-const parsed = parseSongLines(RAW_SONGS_TEXT).songs;
+const TOP_LOVED_IDS = [
+  '61832A', // 1. מה יהיה מחר - פאר טסי
+  '62048A', // 2. עוף מוזר - פאר טסי
+  '59471',  // 3. לשוב הביתה - ישי ריבו
+  '61419A', // 4. עטלף עיוור - חנן בן ארי
+  '62372A', // 5. ילדה מטורפת - בר צברי
+  '61859A', // 6. תמיד אוהב אותי - ששון איפרם שאולוב
+  '59594',  // 7. רגע - חנן בן ארי
+  '62246A', // 8. 06 - איתי לוי
+  '57083',  // 9. בזמן האחרון - עידן עמדי
+  '61392A', // 10. עיר נמל - אייל גולן
+] as const;
 
-export const INITIAL_SONGS: Song[] = parsed.map((song, index) => ({
+const TOP_LOVED_RANK_BY_ID = new Map<string, number>(
+  TOP_LOVED_IDS.map((id, idx) => [id, TOP_LOVED_IDS.length - idx]),
+);
+
+const parsed = parseSongLines(RAW_SONGS_TEXT).songs;
+const reordered =
+  parsed.length > 18 ? [...parsed.slice(-18), ...parsed.slice(0, -18)] : parsed;
+
+export const INITIAL_SONGS: Song[] = reordered.map((song) => ({
   ...song,
   imageUrl: HD_ARTWORK_BY_ID[song.id] ?? song.imageUrl,
   fallbackImageUrl: song.imageUrl,
-  defaultRank: index < 10 ? 10 - index : 0,
+  defaultRank: TOP_LOVED_RANK_BY_ID.get(song.id) ?? 0,
 }));

@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Check, Heart, Music2, Play, Plus } from 'lucide-react';
+import { Check, Heart, Music2, Play, Plus, Trash2 } from 'lucide-react';
 import type { Language, Song } from '../types';
 import { getCopy } from '../i18n';
 
@@ -13,6 +13,7 @@ interface SongCardProps {
   onPlay: (song: Song) => void;
   onToggleLove: (songId: string) => void;
   onAddToQueue: (song: Song) => void;
+  onRemove?: (song: Song) => void;
 }
 
 export function SongCard({
@@ -25,6 +26,7 @@ export function SongCard({
   onPlay,
   onToggleLove,
   onAddToQueue,
+  onRemove,
 }: SongCardProps) {
   const [imgStage, setImgStage] = useState<'primary' | 'fallback' | 'empty'>('primary');
   const t = getCopy(lang);
@@ -111,6 +113,18 @@ export function SongCard({
             {isQueued ? <Check size={15} /> : <Plus size={15} />}
             <span>{isQueued ? t.inQueue : t.addToQueue}</span>
           </button>
+
+          {onRemove && (
+            <button
+              type="button"
+              className="icon-mini-btn danger"
+              aria-label={`${t.removeSong}: ${song.title}`}
+              title={t.removeSong}
+              onClick={() => onRemove(song)}
+            >
+              <Trash2 size={14} />
+            </button>
+          )}
         </div>
       </div>
     </article>

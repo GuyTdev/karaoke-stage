@@ -1,23 +1,22 @@
-import { type ChangeEvent, type FormEvent, useEffect, useMemo, useState } from 'react';
+import { type FormEvent, useEffect, useState } from 'react';
 import {
   Check,
-  ExternalLink,
-  FileUp,
   Loader2,
   Plus,
-  PlusCircle,
   RotateCcw,
   Search,
-  Trash2,
   Youtube,
   X,
 } from 'lucide-react';
 import type { Language, Song } from '../types';
 import { getCopy } from '../i18n';
-import { parseSongLines } from '../utils/songParser';
 import { enrichSongsArtwork } from '../utils/artworkLookup';
-import { extractYouTubeVideoId, fetchYouTubeSongMetadata } from '../utils/youtube';
-import { searchKaraokeCoIl } from '../utils/karaokeSearch';
+import { searchYouTubeSongs } from '../utils/youtube';
+import {
+  type KaraokeSearchResult,
+  resolveKaraokeSongId,
+  searchKaraokeCoIl,
+} from '../utils/karaokeSearch';
 
 interface ImportModalProps {
   isOpen: boolean;
@@ -29,7 +28,7 @@ interface ImportModalProps {
   onResetCustom: () => void;
 }
 
-type ImportTab = 'karaoke' | 'youtube' | 'text';
+type ImportTab = 'karaoke' | 'youtube';
 
 export function ImportModal({
   isOpen,
@@ -42,22 +41,21 @@ export function ImportModal({
 }: ImportModalProps) {
   const [tab, setTab] = useState<ImportTab>('karaoke');
 
-  // karaoke.co.il search state
+  // Catalog search state
   const [karaokeQuery, setKaraokeQuery] = useState('');
-  const [karaokeResults, setKaraokeResults] = useState<Song[]>([]);
+  const [karaokeResults, setKaraokeResults] = useState<KaraokeSearchResult[]>([]);
   const [karaokeLoading, setKaraokeLoading] = useState(false);
   const [karaokeError, setKaraokeError] = useState(false);
   const [hasSearchedKaraoke, setHasSearchedKaraoke] = useState(false);
   const [addingId, setAddingId] = useState<string | null>(null);
+  const [addedIds, setAddedIds] = useState<Set<string>>(() => new Set());
 
-  // YouTube import state
-  const [ytInput, setYtInput] = useState('');
-  const [ytSongs, setYtSongs] = useState<Song[]>([]);
+  // YouTube search state
+  const [ytQuery, setYtQuery] = useState('');
+  const [ytResults, setYtResults] = useState<Song[]>([]);
   const [ytLoading, setYtLoading] = useState(false);
-
-  // Text list import state
-  const [text, setText] = useState('');
-  const [isImporting, setIsImporting] = useState(false);
+  const [ytError, setYtError] = useState(false);
+  const [hasSearchedYt, setHasSearchedYt] = useState(false);
 
   const t = getCopy(lang);
 
@@ -69,65 +67,6 @@ export function ImportModal({
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [isOpen, onClose]);
-
-  const parsedYoutubeLinks = useMemo(() => {
-    const tokens = ytInput
-      .split(/[\s\r\n]+/)
-      .map((s) => s.trim())
-      .filter(Boolean);
-
-    const uniqueByVideoId = new Map<string, string>();
-    let duplicateCount = 0;
-
-    for (const token of tokens) {
-      const videoId = extractYouTubeVideoId(token);
-      if (!videoId) continue;
-      const songId = `yt_${videoId}`;
-      if (existingIds.has(songId)) {
-        duplicateCount += 1;
-        continue;
-      }
-      if (!uniqueByVideoId.has(videoId)) {
-        uniqueByVideoId.set(videoId, token);
-      }
-    }
-
-    return {
-      entries: Array.from(uniqueByVideoId.entries()),
-      duplicateCount,
-    };
-  }, [ytInput, existingIds]);
-
-  useEffect(() => {
-    if (!isOpen || tab !== 'youtube') return;
-
-    const entries = parsedYoutubeLinks.entries;
-    if (entries.length === 0) {
-      setYtSongs([]);
-      setYtLoading(false);
-      return;
-    }
-
-    let cancelled = false;
-    setYtLoading(true);
-
-    const timer = window.setTimeout(async () => {
-      const fetched = await Promise.all(entries.map(([, url]) => fetchYouTubeSongMetadata(url)));
-      if (cancelled) return;
-      setYtSongs(fetched.filter((s): s is Song => Boolean(s)));
-      setYtLoading(false);
-    }, 300);
-
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-    };
-  }, [isOpen, tab, parsedYoutubeLinks]);
-
-  const preview = useMemo(() => {
-    if (!text.trim()) return { songs: [], skipped: 0, duplicates: 0 };
-    return parseSongLines(text, existingIds);
-  }, [text, existingIds]);
 
   if (!isOpen) return null;
 
@@ -150,76 +89,62 @@ export function ImportModal({
     }
   };
 
-  const handleAddKaraokeSong = async (song: Song) => {
-    if (existingIds.has(song.id) || addingId) return;
-    setAddingId(song.id);
+  const handleAddKaraokeSong = async (result: KaraokeSearchResult) => {
+    if (existingIds.has(result.id) || addedIds.has(result.id) || addingId) return;
+    setAddingId(result.id);
     try {
+      const realId = await resolveKaraokeSongId(result.pageUrl, result.id);
+      const song: Song = {
+        id: realId,
+        title: result.title,
+        artist: result.artist,
+        videoUrl: `https://app.karaokevideo.co.il/download/?id=${realId}`,
+        imageUrl: result.imageUrl,
+        fallbackImageUrl: result.fallbackImageUrl,
+      };
       const enriched = await enrichSongsArtwork([song]);
       onImport(enriched);
+      setAddedIds((prev) => {
+        const next = new Set(prev);
+        next.add(result.id);
+        next.add(realId);
+        return next;
+      });
     } finally {
       setAddingId(null);
     }
   };
 
-  const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      const content = reader.result;
-      if (typeof content === 'string') {
-        setText((prev) => (prev ? `${prev}\n${content}` : content));
-      }
-    };
-    reader.readAsText(file);
-  };
+  const handleYouTubeSearch = async (e: FormEvent) => {
+    e.preventDefault();
+    const q = ytQuery.trim();
+    if (!q || ytLoading) return;
 
-  const handleUpdateYtSong = (id: string, field: 'title' | 'artist', value: string) => {
-    setYtSongs((prev) => prev.map((s) => (s.id === id ? { ...s, [field]: value } : s)));
-  };
-
-  const handleRemoveYtSong = (id: string) => {
-    setYtSongs((prev) => prev.filter((s) => s.id !== id));
-  };
-
-  const handleSubmitYoutube = () => {
-    const validSongs = ytSongs.filter((s) => s.title.trim());
-    if (validSongs.length === 0) return;
-    onImport(
-      validSongs.map((s) => ({
-        ...s,
-        title: s.title.trim(),
-        artist: s.artist.trim() || 'YouTube',
-      })),
-    );
-    setYtInput('');
-    setYtSongs([]);
-    onClose();
-  };
-
-  const handleSubmitText = async () => {
-    if (preview.songs.length === 0 || isImporting) return;
-    setIsImporting(true);
+    setYtLoading(true);
+    setYtError(false);
+    setHasSearchedYt(true);
     try {
-      const enriched = await enrichSongsArtwork(preview.songs);
-      onImport(enriched);
-      setText('');
-      onClose();
+      const results = await searchYouTubeSongs(q);
+      setYtResults(results);
+    } catch {
+      setYtResults([]);
+      setYtError(true);
     } finally {
-      setIsImporting(false);
+      setYtLoading(false);
     }
   };
 
-  const modalSubtitle =
-    tab === 'karaoke'
-      ? t.karaokeSearchDesc
-      : tab === 'youtube'
-        ? t.youtubeLinkDesc
-        : t.importModalDesc;
+  const handleAddYouTubeSong = (song: Song) => {
+    if (existingIds.has(song.id) || addedIds.has(song.id)) return;
+    onImport([song]);
+    setAddedIds((prev) => {
+      const next = new Set(prev);
+      next.add(song.id);
+      return next;
+    });
+  };
 
-  const directKaraokeUrl = karaokeQuery.trim()
-    ? `https://www.karaoke.co.il/searchresults.php?Sstr=${encodeURIComponent(karaokeQuery.trim())}`
-    : 'https://www.karaoke.co.il/';
+  const modalSubtitle = tab === 'karaoke' ? t.karaokeSearchDesc : t.youtubeSearchDesc;
 
   return (
     <div
@@ -266,16 +191,6 @@ export function ImportModal({
             <Youtube size={16} />
             <span>{t.importTabYoutube}</span>
           </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === 'text'}
-            className={`import-tab ${tab === 'text' ? 'is-active' : ''}`}
-            onClick={() => setTab('text')}
-          >
-            <FileUp size={16} />
-            <span>{t.importTabText}</span>
-          </button>
         </div>
 
         {tab === 'karaoke' && (
@@ -316,15 +231,6 @@ export function ImportModal({
             {!karaokeLoading && karaokeError && (
               <div className="karaoke-feedback">
                 <p className="modal-subtitle">{t.karaokeSearchError}</p>
-                <a
-                  href={directKaraokeUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="pill-btn"
-                >
-                  <ExternalLink size={14} />
-                  <span>{t.karaokeOpenSite}</span>
-                </a>
               </div>
             )}
 
@@ -336,7 +242,7 @@ export function ImportModal({
               <div className="yt-preview-list">
                 <p className="modal-subtitle">{t.karaokeResultsCount(karaokeResults.length)}</p>
                 {karaokeResults.map((song) => {
-                  const alreadyInCatalog = existingIds.has(song.id);
+                  const alreadyInCatalog = existingIds.has(song.id) || addedIds.has(song.id);
                   const isAddingThis = addingId === song.id;
                   return (
                     <div key={song.id} className="karaoke-result-item">
@@ -391,80 +297,88 @@ export function ImportModal({
                   </button>
                 )}
               </div>
-
-              <a
-                href={directKaraokeUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="pill-btn"
-              >
-                <ExternalLink size={14} />
-                <span>{t.karaokeOpenSite}</span>
-              </a>
             </div>
           </>
         )}
 
         {tab === 'youtube' && (
           <>
-            <textarea
-              className="import-textarea import-textarea-sm"
-              value={ytInput}
-              onChange={(e) => setYtInput(e.target.value)}
-              placeholder={t.youtubePlaceholder}
-              dir="ltr"
-            />
+            <form className="karaoke-search-form" onSubmit={handleYouTubeSearch}>
+              <div className="karaoke-search-input-wrap">
+                <Search size={17} className="search-icon" />
+                <input
+                  type="text"
+                  className="search-input"
+                  value={ytQuery}
+                  onChange={(e) => setYtQuery(e.target.value)}
+                  placeholder={t.youtubeSearchPlaceholder}
+                  autoFocus
+                />
+              </div>
+              <button
+                type="submit"
+                className="pill-btn pill-btn-accent"
+                disabled={!ytQuery.trim() || ytLoading}
+              >
+                {ytLoading ? (
+                  <Loader2 size={15} className="spin-icon" />
+                ) : (
+                  <Search size={15} />
+                )}
+                <span>{t.karaokeSearchBtn}</span>
+              </button>
+            </form>
 
             {ytLoading && (
               <div className="yt-status-row">
                 <Loader2 size={16} className="spin-icon" />
-                <span>{t.youtubeFetching}</span>
+                <span>{t.youtubeSearching}</span>
               </div>
             )}
 
-            {!ytLoading && ytInput.trim() && ytSongs.length === 0 && (
-              <p className="modal-subtitle">
-                {parsedYoutubeLinks.duplicateCount > 0
-                  ? t.youtubeDuplicate
-                  : t.youtubeNoValidLinks}
-              </p>
+            {!ytLoading && ytError && (
+              <div className="karaoke-feedback">
+                <p className="modal-subtitle">{t.youtubeSearchError}</p>
+              </div>
             )}
 
-            {ytSongs.length > 0 && (
+            {!ytLoading && !ytError && hasSearchedYt && ytResults.length === 0 && (
+              <p className="modal-subtitle">{t.youtubeNoResults}</p>
+            )}
+
+            {!ytLoading && ytResults.length > 0 && (
               <div className="yt-preview-list">
-                <p className="modal-subtitle">{t.youtubeReadyCount(ytSongs.length)}</p>
-                {ytSongs.map((song) => (
-                  <div key={song.id} className="yt-preview-item">
-                    <img src={song.imageUrl} alt={song.title} className="yt-preview-thumb" />
-                    <div className="yt-preview-fields">
-                      <label className="yt-field">
-                        <span>{t.youtubeFieldTitle}</span>
-                        <input
-                          type="text"
-                          value={song.title}
-                          onChange={(e) => handleUpdateYtSong(song.id, 'title', e.target.value)}
-                        />
-                      </label>
-                      <label className="yt-field">
-                        <span>{t.youtubeFieldArtist}</span>
-                        <input
-                          type="text"
-                          value={song.artist}
-                          onChange={(e) => handleUpdateYtSong(song.id, 'artist', e.target.value)}
-                        />
-                      </label>
+                <p className="modal-subtitle">{t.youtubeResultsCount(ytResults.length)}</p>
+                {ytResults.map((song) => {
+                  const alreadyInCatalog = existingIds.has(song.id) || addedIds.has(song.id);
+                  return (
+                    <div key={song.id} className="karaoke-result-item">
+                      <img
+                        src={song.imageUrl}
+                        alt={song.title}
+                        className="karaoke-result-thumb"
+                        loading="lazy"
+                      />
+                      <div className="karaoke-result-info">
+                        <p className="queue-song-title" title={song.title}>
+                          {song.title}
+                        </p>
+                        <p className="queue-song-artist" title={song.artist}>
+                          {song.artist}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        className={`pill-btn ${alreadyInCatalog ? '' : 'pill-btn-accent'}`}
+                        disabled={alreadyInCatalog}
+                        onClick={() => handleAddYouTubeSong(song)}
+                      >
+                        {alreadyInCatalog ? <Check size={14} /> : <Plus size={14} />}
+                        <span>{alreadyInCatalog ? t.karaokeAdded : t.karaokeAddOne}</span>
+                      </button>
                     </div>
-                    <button
-                      type="button"
-                      className="icon-mini-btn danger"
-                      onClick={() => handleRemoveYtSong(song.id)}
-                      aria-label={t.remove}
-                      title={t.remove}
-                    >
-                      <Trash2 size={15} />
-                    </button>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
 
@@ -484,73 +398,6 @@ export function ImportModal({
                   </button>
                 )}
               </div>
-
-              <button
-                type="button"
-                className="pill-btn pill-btn-accent"
-                disabled={ytLoading || ytSongs.length === 0}
-                onClick={handleSubmitYoutube}
-              >
-                <PlusCircle size={15} />
-                <span>{t.importBtn}</span>
-              </button>
-            </div>
-          </>
-        )}
-
-        {tab === 'text' && (
-          <>
-            <textarea
-              className="import-textarea"
-              value={text}
-              onChange={(e) => setText(e.target.value)}
-              placeholder={t.importPlaceholder}
-              dir="auto"
-            />
-
-            {text.trim() && (
-              <p className="modal-subtitle">
-                {t.importPreview(preview.songs.length, preview.duplicates, preview.skipped)}
-              </p>
-            )}
-
-            <div className="player-footer">
-              <div className="header-actions">
-                <label className="pill-btn">
-                  <FileUp size={15} />
-                  <span>{t.uploadTxt}</span>
-                  <input
-                    type="file"
-                    accept=".txt,.csv,text/plain"
-                    hidden
-                    onChange={handleFileChange}
-                  />
-                </label>
-
-                {hasCustomSongs && (
-                  <button
-                    type="button"
-                    className="pill-btn"
-                    onClick={() => {
-                      onResetCustom();
-                      onClose();
-                    }}
-                  >
-                    <RotateCcw size={15} />
-                    <span>{t.resetCustom}</span>
-                  </button>
-                )}
-              </div>
-
-              <button
-                type="button"
-                className="pill-btn pill-btn-accent"
-                disabled={preview.songs.length === 0 || isImporting}
-                onClick={handleSubmitText}
-              >
-                <PlusCircle size={15} />
-                <span>{t.importBtn}</span>
-              </button>
             </div>
           </>
         )}
