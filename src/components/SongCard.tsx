@@ -117,12 +117,12 @@ export function SongCard({
           {onRemove && (
             <button
               type="button"
-              className="icon-mini-btn danger"
+              className="icon-mini-btn danger card-remove-btn"
               aria-label={`${t.removeSong}: ${song.title}`}
               title={t.removeSong}
               onClick={() => onRemove(song)}
             >
-              <Trash2 size={14} />
+              <Trash2 size={15} />
             </button>
           )}
         </div>

@@ -137,7 +137,10 @@ const YT_SEARCH_RESULT_RE =
 /**
  * Searches YouTube by query via CORS-enabled reader proxy and returns matching songs.
  */
-export async function searchYouTubeSongs(query: string): Promise<Song[]> {
+export async function searchYouTubeSongs(
+  query: string,
+  externalSignal?: AbortSignal,
+): Promise<Song[]> {
   const trimmed = query.trim();
   if (!trimmed) return [];
 
@@ -145,7 +148,19 @@ export async function searchYouTubeSongs(query: string): Promise<Song[]> {
   const proxyUrl = `https://r.jina.ai/${targetUrl}`;
 
   const controller = new AbortController();
-  const timer = window.setTimeout(() => controller.abort(), 12000);
+  let timedOut = false;
+  const onExternalAbort = () => controller.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      controller.abort();
+    } else {
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+  }
+  const timer = window.setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, 15000);
 
   try {
     const res = await fetch(proxyUrl, { signal: controller.signal });
@@ -178,7 +193,15 @@ export async function searchYouTubeSongs(query: string): Promise<Song[]> {
     }
 
     return songs;
+  } catch (err) {
+    if (timedOut) {
+      const timeoutErr = new Error('YouTube search timed out');
+      timeoutErr.name = 'TimeoutError';
+      throw timeoutErr;
+    }
+    throw err;
   } finally {
     window.clearTimeout(timer);
+    externalSignal?.removeEventListener('abort', onExternalAbort);
   }
 }
